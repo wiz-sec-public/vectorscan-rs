@@ -227,4 +227,72 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn multi_block_scanning_shares_one_scratch() -> Result<(), Error> {
+        let literals = BlockDatabase::new(vec![
+            Pattern::new(b"hello".to_vec(), Flag::SINGLEMATCH, Some(0)),
+            Pattern::new(b"world".to_vec(), Flag::SINGLEMATCH, Some(1)),
+        ])?;
+        let repeats = BlockDatabase::new(vec![
+            Pattern::new(b"h[^x]{2,40}w".to_vec(), Flag::SINGLEMATCH, Some(10)),
+            Pattern::new(b"[0-9]{3,50}z".to_vec(), Flag::SINGLEMATCH, Some(11)),
+        ])?;
+        let own_scratch = |db| MultiBlockScanner::new(vec![db])?.scratch_size();
+        let repeats_scratch = own_scratch(&repeats)?;
+        // Bounded repeats need more scratch than literals, so the shared
+        // scratch must fit `repeats` whichever database comes first
+        assert!(repeats_scratch > own_scratch(&literals)?);
+
+        let cases = [
+            (
+                "literals first",
+                vec![&literals, &repeats],
+                [vec![0, 1], vec![10]],
+            ),
+            (
+                "repeats first",
+                vec![&repeats, &literals],
+                [vec![10], vec![0, 1]],
+            ),
+        ];
+        for (case, databases, expected) in cases {
+            let mut scanner = MultiBlockScanner::new(databases)?;
+            // Checked before scanning, since hs_scan doesn't catch every
+            // scratch that is too small
+            assert!(scanner.scratch_size()? >= repeats_scratch, "{case}");
+            for (index, ids) in expected.iter().enumerate() {
+                let mut matches = Vec::new();
+                scanner.scan(index, b"hello world", |id, _from, _to, _flags| {
+                    matches.push(id);
+                    Scan::Continue
+                })?;
+                matches.sort_unstable();
+                assert_eq!(&matches, ids, "{case}, index {index}");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn multi_block_scanner_without_a_database() -> Result<(), Error> {
+        let invalid = |result: Result<_, Error>| {
+            matches!(
+                result,
+                Err(Error::Hyperscan(HyperscanErrorCode::Invalid, _))
+            )
+        };
+        assert!(
+            invalid(MultiBlockScanner::new(vec![]).map(drop)),
+            "no databases"
+        );
+
+        let db = BlockDatabase::new(vec![Pattern::new(b"hello".to_vec(), Flag::default(), None)])?;
+        let mut scanner = MultiBlockScanner::new(vec![&db])?;
+        let result = scanner.scan(1, b"hello", |_id, _from, _to, _flags| Scan::Continue);
+        assert!(invalid(result.map(drop)), "past the last database");
+
+        Ok(())
+    }
 }
