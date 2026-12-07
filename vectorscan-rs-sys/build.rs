@@ -190,9 +190,12 @@ fn build_vectorscan_at(manifest_dir: &Path, out_dir: &Path, is_windows_msvc: boo
     if is_windows_msvc {
         // Build with clang-cl so the objects are MSVC-ABI and the resulting
         // static lib links into any MSVC binary (no DLL boundary needed).
+        let target = env("TARGET");
         cfg.generator("Ninja");
         cfg.define("CMAKE_C_COMPILER", "clang-cl");
         cfg.define("CMAKE_CXX_COMPILER", "clang-cl");
+        cfg.define("CMAKE_C_COMPILER_TARGET", &target);
+        cfg.define("CMAKE_CXX_COMPILER_TARGET", &target);
         // clang-cl rejects a few GNU-style flags the build emits; silence those
         // and pass the MSVC-style language / exception-handling flags it wants.
         for f in ["-Wno-unknown-argument", "-Wno-unused-command-line-argument", "/std:c17"] {
