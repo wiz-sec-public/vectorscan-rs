@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Additions
+- Added `MultiBlockScanner`, which scans several block databases with one scratch space, grown for each database with `hs_alloc_scratch`. Each part of the scratch has the size that the most demanding database needs for that part, so the scratch stays close to the largest scratch of a single database rather than their sum. `MultiBlockScanner::scratch_size` returns its size. `MultiBlockScanner::new` fails with `HyperscanErrorCode::Invalid` without databases.
+
 ### Changes
 - Upgraded vendored version of Vectorscan from 5.4.13 to 5.4.14, which fixes silently missed matches from the 8-bit McSheng64 engine on AVX512-VBMI CPUs and disables the SVE2-BitPerm state decompression that GCC < 16 miscompiles. Rebased `msvc-support.patch` onto the reworked `build_wrapper.cmake`, keeping MSVC off the new bash/MSYS2 libc symbol-list step.
 - Upgraded vendored version of Vectorscan from 5.4.11 to 5.4.13. Dropped the local patches that 5.4.13 upstreams (static fat-runtime dispatch, non-Linux/ifunc fat runtime, pkg-config extra libs and quiet, and the double-shufti end-of-data fix) and rebased `msvc-support.patch` onto 5.4.13 (the `teddy_avx2.c` alignment hunk is obsolete after the SuperVector refactor).

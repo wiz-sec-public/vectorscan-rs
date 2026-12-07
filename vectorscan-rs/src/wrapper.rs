@@ -245,6 +245,21 @@ impl Scratch {
         }
     }
 
+    /// Reallocates the scratch, if needed, so that it can also scan with
+    /// `database`, using `hs_alloc_scratch`. The scratch stays valid for the
+    /// databases it served before. On error the scratch is gone.
+    /// `hs_alloc_scratch` frees it when an allocation fails, and `realloc`
+    /// frees it on any other error.
+    pub(crate) fn realloc(self, database: &Database) -> Result<Self, Error> {
+        let mut scratch = self.into_ptr();
+        // SAFETY: `scratch` is a valid scratch that nothing else uses.
+        let res = unsafe { hs::hs_alloc_scratch(database.as_ptr(), &mut scratch).ok() };
+        // `hs_alloc_scratch` sets `scratch` to null when it frees it.
+        // SAFETY: a non-null `scratch` is a valid scratch, now owned here.
+        let scratch = (!scratch.is_null()).then(|| unsafe { Scratch::from_ptr(scratch) });
+        res.map(|()| scratch.expect("hs_alloc_scratch returns a scratch on success"))
+    }
+
     /// Gets the size of the scratch in bytes using `hs_scratch_size`.
     pub fn size(&self) -> Result<usize, Error> {
         let mut scratch_size = MaybeUninit::zeroed();

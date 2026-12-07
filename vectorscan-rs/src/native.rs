@@ -58,6 +58,46 @@ impl BlockDatabase {
 // Block Scanner
 // -------------------------------------------------------------------------------------------------
 
+/// Scans `data` with `db`, as [`BlockScanner::scan`] describes.
+///
+/// # Safety
+///
+/// `scratch` must have been allocated or grown for `db`. `hs_scan` checks only
+/// some of the scratch's sizes against the database, so a scratch that was
+/// never grown for `db` can be too small for it.
+unsafe fn block_scan<F>(
+    db: &BlockDatabase,
+    scratch: &mut wrapper::Scratch,
+    data: &[u8],
+    on_match: F,
+) -> Result<Scan, Error>
+where
+    F: FnMut(u32, u64, u64, u32) -> Scan,
+{
+    let mut context = Context { on_match };
+
+    let res = unsafe {
+        hs::hs_scan(
+            db.inner.as_ptr(),
+            data.as_ptr() as *const _,
+            data.len() as u32,
+            0,
+            scratch.as_ptr(),
+            Some(on_match_trampoline::<F>),
+            &mut context as *mut _ as *mut c_void,
+        )
+        .ok()
+    };
+
+    match res {
+        Ok(_) => Ok(Scan::Continue),
+        Err(err) => match err {
+            Error::Hyperscan(HyperscanErrorCode::ScanTerminated, _) => Ok(Scan::Terminate),
+            err => Err(err),
+        },
+    }
+}
+
 /// A scanner that supports Vectorscan's block-based matching APIs
 #[derive(Clone, Debug)]
 pub struct BlockScanner<'db> {
@@ -92,28 +132,69 @@ impl<'db> BlockScanner<'db> {
     where
         F: FnMut(u32, u64, u64, u32) -> Scan,
     {
-        let mut context = Context { on_match };
+        // SAFETY: `new` allocated the scratch for `self.db`.
+        unsafe { block_scan(self.db, &mut self.scratch, data, on_match) }
+    }
+}
 
-        let res = unsafe {
-            hs::hs_scan(
-                self.db.inner.as_ptr(),
-                data.as_ptr() as *const _,
-                data.len() as u32,
-                0,
-                self.scratch.as_ptr(),
-                Some(on_match_trampoline::<F>),
-                &mut context as *mut _ as *mut c_void,
-            )
-            .ok()
+// -------------------------------------------------------------------------------------------------
+// Multi Block Scanner
+// -------------------------------------------------------------------------------------------------
+
+/// A scanner for several block databases that share one scratch space
+///
+/// One scratch serves every database. Each part of the scratch has the size
+/// that the most demanding database needs for that part, so the scratch stays
+/// close to the largest scratch of a single database, rather than their sum.
+/// Like any scratch, it serves one scan at a time.
+#[derive(Debug)]
+pub struct MultiBlockScanner<'db> {
+    databases: Vec<&'db BlockDatabase>,
+    /// Grown for every database in `databases`
+    scratch: wrapper::Scratch,
+}
+
+impl<'db> MultiBlockScanner<'db> {
+    /// Create a new scanner with the given databases, which [`scan`](Self::scan)
+    /// then picks by their index in `databases`
+    ///
+    /// Fails with [`HyperscanErrorCode::Invalid`] without databases, like
+    /// allocating a scratch without a database.
+    pub fn new(databases: Vec<&'db BlockDatabase>) -> Result<Self, Error> {
+        let (first, rest) = databases.split_first().ok_or(Error::Hyperscan(
+            HyperscanErrorCode::Invalid,
+            hs::HS_INVALID,
+        ))?;
+        let scratch = rest
+            .iter()
+            .try_fold(wrapper::Scratch::new(&first.inner)?, |scratch, db| {
+                scratch.realloc(&db.inner)
+            })?;
+        Ok(Self { databases, scratch })
+    }
+
+    /// Scan the input with the database at `index` in the list given to
+    /// [`new`](Self::new), using the given callback function
+    ///
+    /// The callback works as for [`BlockScanner::scan`]. Fails with
+    /// [`HyperscanErrorCode::Invalid`] when there's no database at `index`.
+    pub fn scan<F>(&mut self, index: usize, data: &[u8], on_match: F) -> Result<Scan, Error>
+    where
+        F: FnMut(u32, u64, u64, u32) -> Scan,
+    {
+        let Some(db) = self.databases.get(index) else {
+            return Err(Error::Hyperscan(
+                HyperscanErrorCode::Invalid,
+                hs::HS_INVALID,
+            ));
         };
+        // SAFETY: `new` grew the scratch for every database in `self.databases`.
+        unsafe { block_scan(db, &mut self.scratch, data, on_match) }
+    }
 
-        match res {
-            Ok(_) => Ok(Scan::Continue),
-            Err(err) => match err {
-                Error::Hyperscan(HyperscanErrorCode::ScanTerminated, _) => Ok(Scan::Terminate),
-                err => Err(err),
-            },
-        }
+    /// Get the size in bytes of the shared scratch space
+    pub fn scratch_size(&self) -> Result<usize, Error> {
+        self.scratch.size()
     }
 }
 
