@@ -92,3 +92,40 @@ index 651fb164..39fc544b 100644
  #else
      free(ptr);
  #endif
+diff --git a/src/util/arch/arm/cpuid_inline.h b/src/util/arch/arm/cpuid_inline.h
+index 247533f2..5b9f3c1e 100644
+--- a/src/util/arch/arm/cpuid_inline.h
++++ b/src/util/arch/arm/cpuid_inline.h
+@@ -37,6 +37,13 @@
+ #if !defined(HWCAP2_SVE2)
+ #include <asm/hwcap.h>
+ #endif
++#elif defined(_WIN32)
++#include <windows.h>
++#if !defined(PF_ARM_SVE_INSTRUCTIONS_AVAILABLE)
++#define PF_ARM_SVE_INSTRUCTIONS_AVAILABLE 46
++#define PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE 47
++#define PF_ARM_SVE_BITPERM_INSTRUCTIONS_AVAILABLE 51
++#endif
+ #endif
+ 
+ #include "ue2common.h"
+@@ -65,6 +72,18 @@ int check_sve2(void) {
+     }
+     return 0;
+ }
++#elif defined(_WIN32)
++static inline
++int check_sve(void) {
++    return IsProcessorFeaturePresent(PF_ARM_SVE_INSTRUCTIONS_AVAILABLE) != 0;
++}
++
++static inline
++int check_sve2(void) {
++    return check_sve() &&
++           IsProcessorFeaturePresent(PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE) &&
++           IsProcessorFeaturePresent(PF_ARM_SVE_BITPERM_INSTRUCTIONS_AVAILABLE);
++}
+ #else
+ static inline
+ int check_sve(void) {
